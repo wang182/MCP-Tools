@@ -125,6 +125,26 @@ func RunEngine(category string, p *BodyProfile, rows []SizeRow, fit, fabric stri
 	isTop := category != "pants" && category != "shorts"
 	stretch := fabric == "stretch"
 
+	// 商家建议体重交叉验证：建议列通常为"斤"，>60 视为斤并换算 kg
+	maxHintKg := 0.0
+	for _, row := range rows {
+		if w := parseNumber(row.WeightHint); w > 0 {
+			if w > 60 {
+				w /= 2
+			}
+			if w > maxHintKg {
+				maxHintKg = w
+			}
+		}
+	}
+	if maxHintKg > 0 && p.Weight > maxHintKg {
+		over := (p.Weight/maxHintKg - 1) * 100
+		rec.Warnings = append(rec.Warnings, fmt.Sprintf(
+			"商家建议体重上限 %.0fkg，你 %.0fkg 超出 %.0f%%——该版型按标准体重设计，对你偏小，选码需放大或考虑放弃",
+			maxHintKg, p.Weight, over))
+		rec.NarrationHint = "重点向用户强调商家建议体重交叉验证的结果：这是版型偏小的独立证据，与放量计算互相印证。"
+	}
+
 	for _, row := range rows {
 		var checks []check
 		var lengthNote string
