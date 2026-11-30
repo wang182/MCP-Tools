@@ -98,6 +98,48 @@ func (p *BodyProfile) Estimate() []string {
 	return notes
 }
 
+// sixDims 六个建议实测的核心维度。
+var sixDims = []string{"chest_cm", "waist_cm", "hip_cm", "shoulder_cm", "thigh_cm", "leg_length_cm"}
+
+// measureGuide 各维度的实测指导（agent 据此引导用户量体）。
+var measureGuide = map[string]string{
+	"chest_cm":       "净胸围：软尺水平绕胸部最丰满处一圈，正常呼吸，垫一指松量",
+	"waist_cm":       "净腰围：肚脐上方最细处水平一圈，不要收腹",
+	"hip_cm":         "净臀围：臀部最丰满处水平一圈（女生买裤子必测）",
+	"shoulder_cm":    "净肩宽：从背后量两侧肩峰点（肩膀最外侧骨凸）的直线距离",
+	"thigh_cm":       "净大腿围：大腿根最粗处水平一圈（卡裆预警核心参数，买裤子强烈建议）",
+	"leg_length_cm":  "净腿长：腰线到脚踝/地面的距离，赤脚量",
+}
+
+// Completeness 档案完整度：哪些是实测、哪些是估算、缺的怎么量。
+// agent 应引导用户把估算项逐个实测替换，参数越全推荐越准。
+func (p *BodyProfile) Completeness() map[string]any {
+	var measured, estimated []string
+	guide := map[string]string{}
+	for _, k := range sixDims {
+		if p.Estimated[k] {
+			estimated = append(estimated, k)
+			guide[k] = measureGuide[k]
+		} else {
+			measured = append(measured, k)
+		}
+	}
+	return map[string]any{
+		"measured":      measured,
+		"estimated":     estimated,
+		"complete":      len(estimated) == 0,
+		"measure_guide": guide,
+		"agent_hint":    profileHint(len(estimated), len(measured)),
+	}
+}
+
+func profileHint(estN, measN int) string {
+	if estN == 0 {
+		return "档案完整（6项全实测），推荐精度最高。"
+	}
+	return fmt.Sprintf("还有 %d 项是估算值（%d 项已实测）。请在合适时机引导用户按 measure_guide 实测后重新调用 save_body_profile 更新——但不要打断当前推荐流程，可以推荐完再补。", estN, measN)
+}
+
 // BodyUsed 推荐结果里展示的身体数据（带估算标记）。
 func (p *BodyProfile) BodyUsed() map[string]any {
 	m := map[string]any{

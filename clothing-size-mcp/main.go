@@ -169,11 +169,12 @@ func handleSaveProfile(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 	}
 
 	out := map[string]any{
-		"ok":       true,
-		"user_id":  userID,
-		"profile":  p,
-		"warnings": warnings,
-		"next":     "档案已保存。接下来用户给商品尺码表时调用 parse_size_chart 或直接 recommend_size。",
+		"ok":           true,
+		"user_id":      userID,
+		"profile":      p,
+		"completeness": p.Completeness(),
+		"warnings":     warnings,
+		"next":         "档案已保存。若 completeness.estimated 非空，请在推荐完成后按 measure_guide 引导用户实测补齐。接下来用户给商品尺码表时调用 parse_size_chart 或直接 recommend_size。",
 	}
 	return resultJSON(out)
 }
@@ -190,10 +191,11 @@ func handleGetProfile(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTo
 				"必填 gender(male/female)、height_cm、weight_kg；并建议提供净胸围、净腰围、肩宽、大腿围、净腿长（可选，缺省会自动估算）。")
 	}
 	out := map[string]any{
-		"ok":      true,
-		"user_id": userID,
-		"profile": p,
-		"hint":    "胸围/腰围等为估算值的字段，建议在合适时机请用户实测补充，精度会明显提升。",
+		"ok":           true,
+		"user_id":      userID,
+		"profile":      p,
+		"completeness": p.Completeness(),
+		"hint":         "completeness.estimated 为估算项，建议在合适时机引导用户实测替换；胸围/腰围等为估算值的字段会拉低推荐精度。",
 	}
 	return resultJSON(out)
 }
