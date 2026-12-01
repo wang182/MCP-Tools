@@ -16,7 +16,7 @@ type interval struct{ lo, hi float64 }
 type check struct {
 	Name     string  `json:"name"`
 	Label    string  `json:"label"`
-	Ease     float64 `json:"ease"`      // 成衣-身体 差值
+	Ease     float64 `json:"ease"` // 成衣-身体 差值
 	Ideal    interval
 	Accept   interval
 	Penalty  float64 `json:"penalty"`
@@ -26,13 +26,13 @@ type check struct {
 }
 
 type Candidate struct {
-	Size          string   `json:"size"`
-	Verdict       string   `json:"verdict"`
-	Penalty       float64  `json:"penalty"`
-	Details       []check  `json:"details"`
-	LengthNote    string   `json:"length_note,omitempty"`
-	Issues        []string `json:"issues,omitempty"`
-	Positives     []string `json:"positives,omitempty"`
+	Size       string   `json:"size"`
+	Verdict    string   `json:"verdict"`
+	Penalty    float64  `json:"penalty"`
+	Details    []check  `json:"details"`
+	LengthNote string   `json:"length_note,omitempty"`
+	Issues     []string `json:"issues,omitempty"`
+	Positives  []string `json:"positives,omitempty"`
 }
 
 type Rejected struct {
@@ -41,19 +41,19 @@ type Rejected struct {
 }
 
 type Recommendation struct {
-	Suitable    bool         `json:"suitable"`
-	Category    string       `json:"category"`
-	Gender      string       `json:"gender"`
-	Fit         string       `json:"fit_preference"`
-	Fabric      string       `json:"fabric"`
-	BodyUsed    map[string]any `json:"body_used"`
-	Pick        *Candidate   `json:"pick,omitempty"`
-	PickReason  string       `json:"pick_reason,omitempty"`
-	Candidates  []Candidate  `json:"candidates"`
-	Rejected    []Rejected   `json:"rejected,omitempty"`
-	Message     string       `json:"message,omitempty"`
-	Warnings    []string     `json:"warnings,omitempty"`
-	NarrationHint string     `json:"narration_hint"`
+	Suitable      bool           `json:"suitable"`
+	Category      string         `json:"category"`
+	Gender        string         `json:"gender"`
+	Fit           string         `json:"fit_preference"`
+	Fabric        string         `json:"fabric"`
+	BodyUsed      map[string]any `json:"body_used"`
+	Pick          *Candidate     `json:"pick,omitempty"`
+	PickReason    string         `json:"pick_reason,omitempty"`
+	Candidates    []Candidate    `json:"candidates"`
+	Rejected      []Rejected     `json:"rejected,omitempty"`
+	Message       string         `json:"message,omitempty"`
+	Warnings      []string       `json:"warnings,omitempty"`
+	NarrationHint string         `json:"narration_hint"`
 }
 
 // ---------- 经验区间表（冷启动，后续可随反馈迭代） ----------
@@ -113,36 +113,45 @@ func chestRange(cat, gender, fit string) (ideal, accept interval) {
 
 func RunEngine(category string, p *BodyProfile, rows []SizeRow, fit, fabric string) *Recommendation {
 	rec := &Recommendation{
-		Suitable:  false,
-		Category:  category,
-		Gender:    p.Gender,
-		Fit:       fit,
-		Fabric:    fabric,
-		BodyUsed:  p.BodyUsed(),
+		Suitable:   false,
+		Category:   category,
+		Gender:     p.Gender,
+		Fit:        fit,
+		Fabric:     fabric,
+		BodyUsed:   p.BodyUsed(),
 		Candidates: []Candidate{},
 	}
 	rec.Warnings = p.Estimate() // 兜底补估算（档案刚建且未过 Estimate 的场景）
 	isTop := category != "pants" && category != "shorts"
 	stretch := fabric == "stretch"
 
-	// 商家建议体重交叉验证：建议列通常为"斤"，>60 视为斤并换算 kg
+	if !chartComparable(category, rows) {
+		rec.Message = "尺码表缺少成衣尺寸（上衣需要胸围、肩宽或衣长；裤装需要腰围、臀围、大腿围、直裆、内长或裤长）。只有建议身高体重的表无法做放量匹配，请向商家确认成衣尺寸。"
+		rec.NarrationHint = "不要推荐码数。向用户说明这张表没有成衣尺寸，需要商家补充后再算。"
+		return rec
+	}
+
+	// 商家建议体重：认「斤 / kg」；没写单位时，≥100 才按斤（常见 120 斤），不再把 60 以上一律除以 2。
 	maxHintKg := 0.0
+	guessedJin := false
 	for _, row := range rows {
-		if w := parseNumber(row.WeightHint); w > 0 {
-			if w > 60 {
-				w /= 2
-			}
-			if w > maxHintKg {
-				maxHintKg = w
-			}
+		kg, guessed := weightHintToKg(row.WeightHint)
+		if kg > maxHintKg {
+			maxHintKg = kg
+			guessedJin = guessed
 		}
 	}
+	weightNarration := ""
 	if maxHintKg > 0 && p.Weight > maxHintKg {
 		over := (p.Weight/maxHintKg - 1) * 100
-		rec.Warnings = append(rec.Warnings, fmt.Sprintf(
+		msg := fmt.Sprintf(
 			"商家建议体重上限 %.0fkg，你 %.0fkg 超出 %.0f%%——该版型按标准体重设计，对你偏小，选码需放大或考虑放弃",
-			maxHintKg, p.Weight, over))
-		rec.NarrationHint = "重点向用户强调商家建议体重交叉验证的结果：这是版型偏小的独立证据，与放量计算互相印证。"
+			maxHintKg, p.Weight, over)
+		if guessedJin {
+			msg += "（原表没写单位，数值≥100 已按斤换算）"
+		}
+		rec.Warnings = append(rec.Warnings, msg)
+		weightNarration = "重点向用户强调商家建议体重交叉验证的结果：这是版型偏小的独立证据，与放量计算互相印证。"
 	}
 
 	for _, row := range rows {
@@ -190,12 +199,12 @@ func RunEngine(category string, p *BodyProfile, rows []SizeRow, fit, fabric stri
 		rec.Candidates = append(rec.Candidates, cand)
 	}
 
-	sort.Slice(rec.Candidates, func(i, j int) bool { return rec.Candidates[i].Penalty < rec.Candidates[j].Penalty })
+	sort.SliceStable(rec.Candidates, func(i, j int) bool { return rec.Candidates[i].Penalty < rec.Candidates[j].Penalty })
 	sort.Slice(rec.Rejected, func(i, j int) bool { return rec.Rejected[i].Size < rec.Rejected[j].Size })
 
 	if len(rec.Candidates) == 0 {
 		rec.Message = "所有码都不适合你的身材，原因见 rejected。建议换版型（oversize/加长款）或换品牌。"
-		rec.NarrationHint = "明确告诉用户这件不适合，并复述具体原因（含数字），不要硬推。"
+		rec.NarrationHint = joinNarration(weightNarration, "明确告诉用户这件不适合，并复述具体原因（含数字），不要硬推。")
 		return rec
 	}
 
@@ -203,8 +212,51 @@ func RunEngine(category string, p *BodyProfile, rows []SizeRow, fit, fabric stri
 	best := rec.Candidates[0]
 	rec.Pick = &best
 	rec.PickReason = pickReason(best, fit)
-	rec.NarrationHint = "向用户解释权衡：主推码 + 备选码的宽松度差异、长度落点、以及被否掉码数的硬伤原因。所有数字来自 details，不要编造。"
+	rec.NarrationHint = joinNarration(weightNarration, "向用户解释权衡：主推码 + 备选码的宽松度差异、长度落点、以及被否掉码数的硬伤原因。所有数字来自 details，不要编造。")
 	return rec
+}
+
+func joinNarration(weight, base string) string {
+	if weight == "" {
+		return base
+	}
+	return weight + base
+}
+
+// weightHintToKg 把尺码表里的建议体重换成 kg。第二个返回值表示没写单位、按数值猜成了斤。
+func weightHintToKg(hint string) (float64, bool) {
+	v := parseNumber(hint)
+	if v <= 0 {
+		return 0, false
+	}
+	if strings.Contains(hint, "斤") {
+		return v / 2, false
+	}
+	low := strings.ToLower(hint)
+	if strings.Contains(low, "kg") || strings.Contains(hint, "公斤") || strings.Contains(hint, "千克") {
+		return v, false
+	}
+	if v >= 100 {
+		return v / 2, true
+	}
+	return v, false
+}
+
+// chartComparable 是否有能拿来做放量计算的成衣尺寸。袖长、建议身高体重不算。
+func chartComparable(category string, rows []SizeRow) bool {
+	top := category != "pants" && category != "shorts"
+	for _, r := range rows {
+		if top {
+			if r.Chest > 0 || r.Shoulder > 0 || r.Length > 0 {
+				return true
+			}
+			continue
+		}
+		if r.Waist > 0 || r.Hip > 0 || r.Thigh > 0 || r.Rise > 0 || r.Inseam > 0 || r.Length > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func pickReason(c Candidate, fit string) string {
@@ -357,6 +409,9 @@ func bottomChecks(category string, p *BodyProfile, row SizeRow, fit string, stre
 		case ease < ideal.lo:
 			c.Penalty = penaltyOf(ease, ideal)
 			c.Reason = fmt.Sprintf("腰围放量 %.1fcm，偏紧，饭后会有勒感", ease)
+		case ease > ideal.hi:
+			c.Penalty = penaltyOf(ease, ideal)
+			c.Reason = fmt.Sprintf("腰围放量 %.1fcm，比理想的 %s偏松，腰部容易往下掉", ease, rangeStr(ideal))
 		default:
 			c.Note = fmt.Sprintf("腰围放量 %.1fcm，合适", ease)
 		}
@@ -436,11 +491,19 @@ func bottomChecks(category string, p *BodyProfile, row SizeRow, fit string, stre
 	}
 
 	if row.Inseam > 0 && p.LegLength > 0 {
-		diff := row.Inseam - p.LegLength
+		bodyInseam, fromWaist := inseamFromLeg(p)
+		diff := row.Inseam - bodyInseam
 		c := check{Name: "inseam", Label: "内长", Ease: diff, Ideal: interval{1, 6}, Accept: interval{-2, 9}}
+		if fromWaist {
+			c.Note = fmt.Sprintf("你填的腿长 %.1fcm 更像腰线到脚踝，比较内长时已换算为约 %.1fcm", p.LegLength, bodyInseam)
+		}
 		if diff < -2 {
 			c.HardFail = true
-			c.Reason = fmt.Sprintf("内长 %.1fcm 短于你的腿长 %.1fcm，会变九分裤甚至八分裤", row.Inseam, p.LegLength)
+			if fromWaist {
+				c.Reason = fmt.Sprintf("内长 %.1fcm 短于按腰线腿长 %.1fcm 换算后的 %.1fcm，会变九分裤甚至八分裤", row.Inseam, p.LegLength, bodyInseam)
+			} else {
+				c.Reason = fmt.Sprintf("内长 %.1fcm 短于你的腿长 %.1fcm，会变九分裤甚至八分裤", row.Inseam, bodyInseam)
+			}
 		} else {
 			c.Penalty = penaltyOf(diff, c.Ideal)
 		}
@@ -463,6 +526,19 @@ func bottomChecks(category string, p *BodyProfile, row SizeRow, fit string, stre
 		lengthNote = pantLengthNote(row.Length, p.Height, category)
 	}
 	return checks, lengthNote
+}
+
+// inseamFromLeg 把档案腿长换成可与成衣内长比较的长度。
+// 估算值和「裆底到脚踝」大约是身高的 0.47；超过身高 0.55 则按腰线到脚踝，扣掉一段直裆。
+func inseamFromLeg(p *BodyProfile) (float64, bool) {
+	if p.Height > 0 && p.LegLength > p.Height*0.55 {
+		ratio := 0.155
+		if p.Gender == "female" {
+			ratio = 0.15
+		}
+		return p.LegLength - p.Height*ratio, true
+	}
+	return p.LegLength, false
 }
 
 func pantLengthNote(length, height float64, category string) string {

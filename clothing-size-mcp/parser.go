@@ -38,13 +38,14 @@ var headerAlias = []struct {
 	key   string
 	names []string
 }{
-	{"chest", []string{"胸围", "胸宽", "胸"}},
+	{"chest_half", []string{"胸宽", "平铺胸围", "半胸围", "胸围平铺"}},
+	{"chest", []string{"胸围", "胸"}},
 	{"shoulder", []string{"肩宽"}},
 	{"length", []string{"衣长", "裤长", "后中长", "裙长", "后衣长"}},
-	{"sleeve", []string{"袖长", "袖口"}},
+	{"sleeve", []string{"袖长"}},
 	{"waist", []string{"腰围"}},
 	{"hip", []string{"臀围"}},
-	{"thigh", []string{"大腿围", "腿围", "裤腿围", "横裆"}},
+	{"thigh", []string{"大腿围", "腿围", "裤腿围"}},
 	{"rise", []string{"直裆", "上裆", "前裆", "浪深", "裆长", "立裆"}},
 	{"inseam", []string{"内长", "下裆"}},
 	{"height_hint", []string{"建议身高", "适合身高", "身高"}},
@@ -192,7 +193,25 @@ func ParseSizeChart(raw string) (*ParsedChart, error) {
 	for _, k := range headerKeys {
 		used[k] = true
 	}
-	if !used["chest"] && !used["waist"] {
+	for _, h := range header {
+		if strings.Contains(h, "横裆") {
+			warnings = append(warnings, "已忽略「横裆」：它是平铺裆宽，不是大腿围，不能用来判断卡裆")
+		}
+		if strings.Contains(h, "袖口") {
+			warnings = append(warnings, "已忽略「袖口」：它不是袖长")
+		}
+	}
+	if used["chest_half"] {
+		warnings = append(warnings, "胸宽/平铺胸围已按半围×2 换算成整圈胸围")
+	} else if maxChest := maxRowChest(rows); maxChest > 0 && maxChest < 70 {
+		for i := range rows {
+			if rows[i].Chest > 0 {
+				rows[i].Chest *= 2
+			}
+		}
+		warnings = append(warnings, fmt.Sprintf("胸围最大值 %.0fcm，判断为平铺/半胸围，已×2。若原本就是整圈胸围，请改用 chart_json 传入整圈尺寸", maxChest))
+	}
+	if !used["chest"] && !used["chest_half"] && !used["waist"] {
 		warnings = append(warnings, "尺码表中没有胸围或腰围数据，放量匹配精度会受限，建议向商家索要成衣尺寸")
 	}
 	return &ParsedChart{
@@ -200,6 +219,16 @@ func ParseSizeChart(raw string) (*ParsedChart, error) {
 		Rows:     rows,
 		Warnings: warnings,
 	}, nil
+}
+
+func maxRowChest(rows []SizeRow) float64 {
+	m := 0.0
+	for _, r := range rows {
+		if r.Chest > m {
+			m = r.Chest
+		}
+	}
+	return m
 }
 
 func headerKeysFallback(cells []string) []string {
@@ -229,6 +258,8 @@ func rowFromCells(keys, cells []string) (SizeRow, bool) {
 		switch k {
 		case "chest":
 			row.Chest = v
+		case "chest_half":
+			row.Chest = v * 2
 		case "shoulder":
 			row.Shoulder = v
 		case "length":

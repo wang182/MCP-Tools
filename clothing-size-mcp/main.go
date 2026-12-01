@@ -81,8 +81,8 @@ func resultError(msg string) (*mcp.CallToolResult, error) {
 func saveProfileTool() mcp.Tool {
 	return mcp.NewTool("save_body_profile",
 		mcp.WithDescription(
-			"保存/更新用户身体档案（本地持久化，只需填一次）。必填：gender、height_cm、weight_kg。"+
-				"强烈建议让用户提供（可提高推荐精度）：净胸围、净腰围、肩宽、大腿围、净腿长、臀围。"+
+			"保存/更新用户身体档案（本地持久化，只需填一次）。首次必填：gender、height_cm、weight_kg；已有档案时只传要改的字段，其余保留，估算项仍标记 estimated。"+
+				"强烈建议让用户提供（可提高推荐精度）：净胸围、净腰围、肩宽、大腿围、净腿长（裆底到脚踝）、臀围。"+
 				"未提供的字段会按身高体重自动估算，并在结果中标记 estimated。fit_preference 描述用户偏好：slim(修身)/regular(标准)/loose(宽松)。"),
 		mcp.WithString("gender", mcp.Required(), mcp.Enum("male", "female"), mcp.Description("性别")),
 		mcp.WithNumber("height_cm", mcp.Required(), mcp.Description("身高(cm)")),
@@ -93,7 +93,7 @@ func saveProfileTool() mcp.Tool {
 		mcp.WithNumber("hip_cm", mcp.Description("净臀围(cm)，女生买裤子/裙子强烈建议提供")),
 		mcp.WithNumber("shoulder_cm", mcp.Description("净肩宽(cm)，两侧肩峰之间的距离")),
 		mcp.WithNumber("thigh_cm", mcp.Description("净大腿围(cm)，买裤子判断卡裆的关键参数")),
-		mcp.WithNumber("leg_length_cm", mcp.Description("净腿长(cm)，腰线到脚踝")),
+		mcp.WithNumber("leg_length_cm", mcp.Description("净腿长(cm)，内长口径：裆底到脚踝。已有档案时可以不传，只更新要改的字段")),
 		mcp.WithString("user_id", mcp.Description("档案名，默认 default，一般不用传")),
 	)
 }
@@ -141,12 +141,30 @@ func recommendTool() mcp.Tool {
 func handleSaveProfile(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args := req.GetArguments()
 
+	userID, err := safeUserID(argString(args, "user_id"))
+	if err != nil {
+		return resultError("参数错误：" + err.Error())
+	}
+
+	p, loadErr := loadProfile(userID)
+	if loadErr != nil {
+		p = &BodyProfile{}
+	}
 	gender := argString(args, "gender")
+	if gender == "" {
+		gender = p.Gender
+	}
 	if gender != "male" && gender != "female" {
 		return resultError("参数错误：gender 必须是 male 或 female。请先询问用户性别。")
 	}
 	height := argFloat(args, "height_cm")
+	if height == 0 {
+		height = p.Height
+	}
 	weight := argFloat(args, "weight_kg")
+	if weight == 0 {
+		weight = p.Weight
+	}
 	if height < 100 || height > 230 {
 		return resultError(fmt.Sprintf("参数错误：height_cm=%v 不在合理范围(100-230)，请与用户确认。", height))
 	}
@@ -154,15 +172,6 @@ func handleSaveProfile(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 		return resultError(fmt.Sprintf("参数错误：weight_kg=%v 不在合理范围(25-200)，请与用户确认。", weight))
 	}
 
-	userID := argString(args, "user_id")
-	if userID == "" {
-		userID = "default"
-	}
-
-	p, err := loadProfile(userID)
-	if err != nil {
-		p = &BodyProfile{}
-	}
 	warnings := p.Update(args, gender, height, weight)
 	if err := saveProfile(userID, p); err != nil {
 		return resultError("保存档案失败: " + err.Error())
@@ -180,9 +189,9 @@ func handleSaveProfile(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 }
 
 func handleGetProfile(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	userID := argString(req.GetArguments(), "user_id")
-	if userID == "" {
-		userID = "default"
+	userID, err := safeUserID(argString(req.GetArguments(), "user_id"))
+	if err != nil {
+		return resultError("参数错误：" + err.Error())
 	}
 	p, err := loadProfile(userID)
 	if err != nil {
@@ -216,9 +225,9 @@ func handleParseChart(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTo
 func handleRecommend(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args := req.GetArguments()
 
-	userID := argString(args, "user_id")
-	if userID == "" {
-		userID = "default"
+	userID, err := safeUserID(argString(args, "user_id"))
+	if err != nil {
+		return resultError("参数错误：" + err.Error())
 	}
 	p, err := loadProfile(userID)
 	if err != nil {
@@ -249,8 +258,8 @@ func handleRecommend(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 	} else {
 		return resultError("参数错误：chart_json 和 chart_text 至少提供一个。")
 	}
-	if len(rows) == 0 {
-		return resultError("尺码表为空：至少需要一行具体尺码的成衣尺寸（胸围/腰围等）。只有建议身高体重的表无法做放量匹配，请向商家确认成衣尺寸。")
+	if len(rows) == 0 || !chartComparable(category, rows) {
+		return resultError("尺码表缺少成衣尺寸（上衣需要胸围、肩宽或衣长；裤装需要腰围、臀围、大腿围、直裆、内长或裤长）。只有建议身高体重的表无法做放量匹配，请向商家确认成衣尺寸。")
 	}
 
 	fabric := argString(args, "fabric")

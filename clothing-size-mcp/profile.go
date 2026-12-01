@@ -12,19 +12,19 @@ import (
 
 // BodyProfile 用户身体档案。数值字段 0 表示未提供。
 type BodyProfile struct {
-	UserID       string          `json:"user_id"`
-	Gender       string          `json:"gender"`
-	Height       float64         `json:"height_cm"`
-	Weight       float64         `json:"weight_kg"`
-	Fit          string          `json:"fit_preference,omitempty"`
-	Chest        float64         `json:"chest_cm,omitempty"`
-	Waist        float64         `json:"waist_cm,omitempty"`
-	Hip          float64         `json:"hip_cm,omitempty"`
-	Shoulder     float64         `json:"shoulder_cm,omitempty"`
-	Thigh        float64         `json:"thigh_cm,omitempty"`
-	LegLength    float64         `json:"leg_length_cm,omitempty"`
-	Estimated    map[string]bool `json:"estimated,omitempty"`
-	UpdatedAt    string          `json:"updated_at,omitempty"`
+	UserID    string          `json:"user_id"`
+	Gender    string          `json:"gender"`
+	Height    float64         `json:"height_cm"`
+	Weight    float64         `json:"weight_kg"`
+	Fit       string          `json:"fit_preference,omitempty"`
+	Chest     float64         `json:"chest_cm,omitempty"`
+	Waist     float64         `json:"waist_cm,omitempty"`
+	Hip       float64         `json:"hip_cm,omitempty"`
+	Shoulder  float64         `json:"shoulder_cm,omitempty"`
+	Thigh     float64         `json:"thigh_cm,omitempty"`
+	LegLength float64         `json:"leg_length_cm,omitempty"`
+	Estimated map[string]bool `json:"estimated,omitempty"`
+	UpdatedAt string          `json:"updated_at,omitempty"`
 }
 
 func (p *BodyProfile) Update(args map[string]any, gender string, height, weight float64) []string {
@@ -35,13 +35,22 @@ func (p *BodyProfile) Update(args map[string]any, gender string, height, weight 
 	if f := argString(args, "fit_preference"); f != "" {
 		p.Fit = f
 	}
+	if p.Estimated == nil {
+		p.Estimated = map[string]bool{}
+	}
 	set := func(key string, dst *float64) {
-		if v := argFloat(args, key); v > 0 {
-			if *dst > 0 && *dst != v {
-				warnings = append(warnings, fmt.Sprintf("%s 由 %.1f 更新为 %.1f", key, *dst, v))
-			}
-			*dst = v
+		if _, ok := args[key]; !ok {
+			return
 		}
+		v := argFloat(args, key)
+		if v <= 0 {
+			return
+		}
+		if *dst > 0 && *dst != v {
+			warnings = append(warnings, fmt.Sprintf("%s 由 %.1f 更新为 %.1f", key, *dst, v))
+		}
+		*dst = v
+		delete(p.Estimated, key)
 	}
 	set("chest_cm", &p.Chest)
 	set("waist_cm", &p.Waist)
@@ -50,7 +59,25 @@ func (p *BodyProfile) Update(args map[string]any, gender string, height, weight 
 	set("thigh_cm", &p.Thigh)
 	set("leg_length_cm", &p.LegLength)
 
-	p.Estimated = map[string]bool{}
+	// 仍标记为估算的字段按新的身高体重重算；实测值保留。
+	if p.Estimated["chest_cm"] {
+		p.Chest = 0
+	}
+	if p.Estimated["waist_cm"] {
+		p.Waist = 0
+	}
+	if p.Estimated["hip_cm"] {
+		p.Hip = 0
+	}
+	if p.Estimated["shoulder_cm"] {
+		p.Shoulder = 0
+	}
+	if p.Estimated["thigh_cm"] {
+		p.Thigh = 0
+	}
+	if p.Estimated["leg_length_cm"] {
+		p.LegLength = 0
+	}
 	p.Estimate()
 	p.UpdatedAt = nowStr()
 	return warnings
@@ -103,12 +130,12 @@ var sixDims = []string{"chest_cm", "waist_cm", "hip_cm", "shoulder_cm", "thigh_c
 
 // measureGuide 各维度的实测指导（agent 据此引导用户量体）。
 var measureGuide = map[string]string{
-	"chest_cm":       "净胸围：软尺水平绕胸部最丰满处一圈，正常呼吸，垫一指松量",
-	"waist_cm":       "净腰围：肚脐上方最细处水平一圈，不要收腹",
-	"hip_cm":         "净臀围：臀部最丰满处水平一圈（女生买裤子必测）",
-	"shoulder_cm":    "净肩宽：从背后量两侧肩峰点（肩膀最外侧骨凸）的直线距离",
-	"thigh_cm":       "净大腿围：大腿根最粗处水平一圈（卡裆预警核心参数，买裤子强烈建议）",
-	"leg_length_cm":  "净腿长：腰线到脚踝/地面的距离，赤脚量",
+	"chest_cm":      "净胸围：软尺水平绕胸部最丰满处一圈，正常呼吸，垫一指松量",
+	"waist_cm":      "净腰围：肚脐上方最细处水平一圈，不要收腹",
+	"hip_cm":        "净臀围：臀部最丰满处水平一圈（女生买裤子必测）",
+	"shoulder_cm":   "净肩宽：从背后量两侧肩峰点（肩膀最外侧骨凸）的直线距离",
+	"thigh_cm":      "净大腿围：大腿根最粗处水平一圈（卡裆预警核心参数，买裤子强烈建议）",
+	"leg_length_cm": "净腿长（内长口径）：从裆底量到脚踝，赤脚。若量的是腰线到脚踝，数值会明显偏大，推荐时会自动扣掉一段直裆",
 }
 
 // Completeness 档案完整度：哪些是实测、哪些是估算、缺的怎么量。
@@ -143,14 +170,15 @@ func profileHint(estN, measN int) string {
 // BodyUsed 推荐结果里展示的身体数据（带估算标记）。
 func (p *BodyProfile) BodyUsed() map[string]any {
 	m := map[string]any{
-		"gender":      p.Gender,
-		"height_cm":   p.Height,
-		"weight_kg":   p.Weight,
-		"chest_cm":    p.Chest,
-		"waist_cm":    p.Waist,
-		"shoulder_cm": p.Shoulder,
-		"thigh_cm":    p.Thigh,
-		"hip_cm":      p.Hip,
+		"gender":        p.Gender,
+		"height_cm":     p.Height,
+		"weight_kg":     p.Weight,
+		"chest_cm":      p.Chest,
+		"waist_cm":      p.Waist,
+		"shoulder_cm":   p.Shoulder,
+		"thigh_cm":      p.Thigh,
+		"hip_cm":        p.Hip,
+		"leg_length_cm": p.LegLength,
 	}
 	for k := range p.Estimated {
 		m[k+"_estimated"] = true
@@ -185,7 +213,7 @@ func loadProfile(userID string) (*BodyProfile, error) {
 }
 
 func saveProfile(userID string, p *BodyProfile) error {
-	if err := os.MkdirAll(dataDir(), 0o755); err != nil {
+	if err := os.MkdirAll(dataDir(), 0o700); err != nil {
 		return err
 	}
 	p.UserID = userID
@@ -193,7 +221,24 @@ func saveProfile(userID string, p *BodyProfile) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(profilePath(userID), b, 0o644)
+	return os.WriteFile(profilePath(userID), b, 0o600)
+}
+
+// safeUserID 把档案名限制成文件名安全字符，避免拼进路径后跳出数据目录。
+func safeUserID(id string) (string, error) {
+	if id == "" {
+		return "default", nil
+	}
+	if len(id) > 64 {
+		return "", fmt.Errorf("user_id 最长 64 个字符")
+	}
+	for _, r := range id {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_'
+		if !ok {
+			return "", fmt.Errorf("user_id 只能包含字母、数字、下划线和中划线")
+		}
+	}
+	return id, nil
 }
 
 // ---------- 杂项 ----------
@@ -207,6 +252,34 @@ func parseNumber(s string) float64 {
 	}
 	v, _ := strconv.ParseFloat(m, 64)
 	return v
+}
+
+func flexFloat(v any) float64 {
+	switch t := v.(type) {
+	case float64:
+		return t
+	case string:
+		return parseNumber(t)
+	case json.Number:
+		f, _ := t.Float64()
+		return f
+	default:
+		return 0
+	}
+}
+
+func stringish(v any) string {
+	switch t := v.(type) {
+	case string:
+		return strings.TrimSpace(t)
+	case float64:
+		if t == float64(int64(t)) {
+			return strconv.FormatInt(int64(t), 10)
+		}
+		return strconv.FormatFloat(t, 'f', -1, 64)
+	default:
+		return ""
+	}
 }
 
 func nowStr() string {
@@ -224,15 +297,34 @@ func validCategory(c string) bool {
 // parseChartJSON 解析 chart_json 参数：{"sizes":[{"size":"M","chest":104,...}]}
 func parseChartJSON(s string) ([]SizeRow, error) {
 	var wrapper struct {
-		Sizes []SizeRow `json:"sizes"`
+		Sizes []map[string]any `json:"sizes"`
 	}
 	if err := json.Unmarshal([]byte(s), &wrapper); err != nil {
 		return nil, fmt.Errorf("需要 {\"sizes\":[...]} 结构: %w", err)
 	}
-	for i := range wrapper.Sizes {
-		if wrapper.Sizes[i].Size == "" {
-			wrapper.Sizes[i].Size = fmt.Sprintf("第%d行", i+1)
+	rows := make([]SizeRow, 0, len(wrapper.Sizes))
+	for i, m := range wrapper.Sizes {
+		row := SizeRow{
+			Size:       stringish(m["size"]),
+			Chest:      flexFloat(m["chest"]),
+			Shoulder:   flexFloat(m["shoulder"]),
+			Length:     flexFloat(m["length"]),
+			Sleeve:     flexFloat(m["sleeve"]),
+			Waist:      flexFloat(m["waist"]),
+			Hip:        flexFloat(m["hip"]),
+			Thigh:      flexFloat(m["thigh"]),
+			Rise:       flexFloat(m["rise"]),
+			Inseam:     flexFloat(m["inseam"]),
+			HeightHint: stringish(m["height_hint"]),
+			WeightHint: stringish(m["weight_hint"]),
 		}
+		if row.WeightHint == "" {
+			row.WeightHint = stringish(m["weight"])
+		}
+		if row.Size == "" {
+			row.Size = fmt.Sprintf("第%d行", i+1)
+		}
+		rows = append(rows, row)
 	}
-	return wrapper.Sizes, nil
+	return rows, nil
 }
