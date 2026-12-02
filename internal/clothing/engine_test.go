@@ -1,7 +1,6 @@
-package main
+package clothing
 
 import (
-	"os"
 	"strings"
 	"testing"
 )
@@ -117,25 +116,22 @@ func TestEstimate(t *testing.T) {
 	t.Logf("female 160/50: chest=%.1f waist=%.1f hip=%.1f", pf.Chest, pf.Waist, pf.Hip)
 }
 
-func TestUpdateKeepsEstimatedFlags(t *testing.T) {
-	p := &BodyProfile{}
-	p.Update(map[string]any{}, "male", 172, 70)
-	if !p.Estimated["chest_cm"] {
-		t.Fatal("chest should be estimated on first save")
+func TestProfileFromArgs(t *testing.T) {
+	p, err := ProfileFromArgs(map[string]any{
+		"gender": "male", "height_cm": 172.0, "weight_kg": 70.0, "thigh_cm": 60.0,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	chest := p.Chest
-	p.Update(map[string]any{"thigh_cm": 60.0}, "male", 172, 70)
-	if !p.Estimated["chest_cm"] {
-		t.Fatal("chest should stay estimated after updating thigh")
+	p.Estimate()
+	if p.Thigh != 60 || p.Estimated["thigh_cm"] {
+		t.Fatalf("thigh should be measured: %+v", p)
 	}
-	if p.Estimated["thigh_cm"] {
-		t.Fatal("measured thigh should not be marked estimated")
+	if !p.Estimated["chest_cm"] || p.Chest <= 0 {
+		t.Fatalf("omitted chest should be estimated: %+v", p)
 	}
-	if p.Thigh != 60 {
-		t.Fatalf("thigh=%v", p.Thigh)
-	}
-	if p.Chest < chest-0.1 || p.Chest > chest+0.1 {
-		t.Fatalf("chest changed from %.1f to %.1f", chest, p.Chest)
+	if _, err := ProfileFromArgs(map[string]any{"height_cm": 172.0, "weight_kg": 70.0}); err == nil {
+		t.Fatal("gender is required on every call")
 	}
 }
 
@@ -278,28 +274,6 @@ func TestChartJSONStringNumbers(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].Chest != 104 || rows[0].Length != 68 || rows[0].Size != "M" {
 		t.Fatalf("rows=%+v", rows)
-	}
-}
-
-func TestUserIDAndProfileMode(t *testing.T) {
-	if _, err := safeUserID("../etc"); err == nil {
-		t.Fatal("path traversal user_id should be rejected")
-	}
-	if id, err := safeUserID(""); err != nil || id != "default" {
-		t.Fatalf("empty id: %q %v", id, err)
-	}
-	dir := t.TempDir()
-	t.Setenv("CLOTHING_SIZE_DATA_DIR", dir)
-	p := &BodyProfile{Gender: "male", Height: 172, Weight: 70}
-	if err := saveProfile("default", p); err != nil {
-		t.Fatal(err)
-	}
-	fi, err := os.Stat(profilePath("default"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode().Perm() != 0o600 {
-		t.Fatalf("profile mode=%o", fi.Mode().Perm())
 	}
 }
 

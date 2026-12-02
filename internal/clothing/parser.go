@@ -1,13 +1,10 @@
-package main
+package clothing
 
 import (
 	"fmt"
 	"regexp"
 	"strings"
-	"time"
 )
-
-func timeNow() string { return time.Now().Format("2006-01-02 15:04:05") }
 
 // ---------- 尺码表文本解析 ----------
 

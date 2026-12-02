@@ -1,18 +1,15 @@
-package main
+package clothing
 
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 )
 
-// BodyProfile 用户身体档案。数值字段 0 表示未提供。
+// BodyProfile 是一次调用里的身体数据。数值字段 0 表示这次没传。
 type BodyProfile struct {
-	UserID    string          `json:"user_id"`
 	Gender    string          `json:"gender"`
 	Height    float64         `json:"height_cm"`
 	Weight    float64         `json:"weight_kg"`
@@ -24,33 +21,34 @@ type BodyProfile struct {
 	Thigh     float64         `json:"thigh_cm,omitempty"`
 	LegLength float64         `json:"leg_length_cm,omitempty"`
 	Estimated map[string]bool `json:"estimated,omitempty"`
-	UpdatedAt string          `json:"updated_at,omitempty"`
 }
 
-func (p *BodyProfile) Update(args map[string]any, gender string, height, weight float64) []string {
-	var warnings []string
-	p.Gender = gender
-	p.Height = height
-	p.Weight = weight
-	if f := argString(args, "fit_preference"); f != "" {
-		p.Fit = f
+// ProfileFromArgs 从本次工具参数构造档案。不读磁盘，缺的围度留给 Estimate。
+func ProfileFromArgs(args map[string]any) (*BodyProfile, error) {
+	gender := argString(args, "gender")
+	if gender != "male" && gender != "female" {
+		return nil, fmt.Errorf("参数错误：gender 必须是 male 或 female")
 	}
-	if p.Estimated == nil {
-		p.Estimated = map[string]bool{}
+	height := argFloat(args, "height_cm")
+	weight := argFloat(args, "weight_kg")
+	if height < 100 || height > 230 {
+		return nil, fmt.Errorf("参数错误：height_cm=%v 不在合理范围(100-230)", height)
 	}
+	if weight < 25 || weight > 200 {
+		return nil, fmt.Errorf("参数错误：weight_kg=%v 不在合理范围(25-200)", weight)
+	}
+	fit := argString(args, "fit_preference")
+	if fit == "" {
+		fit = "regular"
+	}
+	if fit != "slim" && fit != "regular" && fit != "loose" {
+		return nil, fmt.Errorf("参数错误：fit_preference 必须是 slim、regular 或 loose")
+	}
+	p := &BodyProfile{Gender: gender, Height: height, Weight: weight, Fit: fit}
 	set := func(key string, dst *float64) {
-		if _, ok := args[key]; !ok {
-			return
+		if v := argFloat(args, key); v > 0 {
+			*dst = v
 		}
-		v := argFloat(args, key)
-		if v <= 0 {
-			return
-		}
-		if *dst > 0 && *dst != v {
-			warnings = append(warnings, fmt.Sprintf("%s 由 %.1f 更新为 %.1f", key, *dst, v))
-		}
-		*dst = v
-		delete(p.Estimated, key)
 	}
 	set("chest_cm", &p.Chest)
 	set("waist_cm", &p.Waist)
@@ -58,29 +56,7 @@ func (p *BodyProfile) Update(args map[string]any, gender string, height, weight 
 	set("shoulder_cm", &p.Shoulder)
 	set("thigh_cm", &p.Thigh)
 	set("leg_length_cm", &p.LegLength)
-
-	// 仍标记为估算的字段按新的身高体重重算；实测值保留。
-	if p.Estimated["chest_cm"] {
-		p.Chest = 0
-	}
-	if p.Estimated["waist_cm"] {
-		p.Waist = 0
-	}
-	if p.Estimated["hip_cm"] {
-		p.Hip = 0
-	}
-	if p.Estimated["shoulder_cm"] {
-		p.Shoulder = 0
-	}
-	if p.Estimated["thigh_cm"] {
-		p.Thigh = 0
-	}
-	if p.Estimated["leg_length_cm"] {
-		p.LegLength = 0
-	}
-	p.Estimate()
-	p.UpdatedAt = nowStr()
-	return warnings
+	return p, nil
 }
 
 // Estimate 按身高体重估算缺失的身体数据（经验公式，冷启动用）。
@@ -125,10 +101,8 @@ func (p *BodyProfile) Estimate() []string {
 	return notes
 }
 
-// sixDims 六个建议实测的核心维度。
 var sixDims = []string{"chest_cm", "waist_cm", "hip_cm", "shoulder_cm", "thigh_cm", "leg_length_cm"}
 
-// measureGuide 各维度的实测指导（agent 据此引导用户量体）。
 var measureGuide = map[string]string{
 	"chest_cm":      "净胸围：软尺水平绕胸部最丰满处一圈，正常呼吸，垫一指松量",
 	"waist_cm":      "净腰围：肚脐上方最细处水平一圈，不要收腹",
@@ -138,8 +112,7 @@ var measureGuide = map[string]string{
 	"leg_length_cm": "净腿长（内长口径）：从裆底量到脚踝，赤脚。若量的是腰线到脚踝，数值会明显偏大，推荐时会自动扣掉一段直裆",
 }
 
-// Completeness 档案完整度：哪些是实测、哪些是估算、缺的怎么量。
-// agent 应引导用户把估算项逐个实测替换，参数越全推荐越准。
+// Completeness 标出这次调用里哪些是实测、哪些是估算。
 func (p *BodyProfile) Completeness() map[string]any {
 	var measured, estimated []string
 	guide := map[string]string{}
@@ -162,9 +135,9 @@ func (p *BodyProfile) Completeness() map[string]any {
 
 func profileHint(estN, measN int) string {
 	if estN == 0 {
-		return "档案完整（6项全实测），推荐精度最高。"
+		return "这次 6 项围度都由调用方传入，推荐精度最高。"
 	}
-	return fmt.Sprintf("还有 %d 项是估算值（%d 项已实测）。请在合适时机引导用户按 measure_guide 实测后重新调用 save_body_profile 更新——但不要打断当前推荐流程，可以推荐完再补。", estN, measN)
+	return fmt.Sprintf("这次还有 %d 项是估算值（%d 项由调用方传入）。不要打断当前推荐；下次调用 recommend_size 时按 measure_guide 带上实测值。", estN, measN)
 }
 
 // BodyUsed 推荐结果里展示的身体数据（带估算标记）。
@@ -186,62 +159,38 @@ func (p *BodyProfile) BodyUsed() map[string]any {
 	return m
 }
 
-// ---------- 存储 ----------
-
-func dataDir() string {
-	if d := os.Getenv("CLOTHING_SIZE_DATA_DIR"); d != "" {
-		return d
+func argString(args map[string]any, key string) string {
+	v, ok := args[key]
+	if !ok || v == nil {
+		return ""
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".clothing-size-mcp")
+	switch t := v.(type) {
+	case string:
+		return t
+	case float64:
+		return fmt.Sprintf("%v", t)
+	default:
+		return ""
+	}
 }
 
-func profilePath(userID string) string {
-	return filepath.Join(dataDir(), "profile_"+userID+".json")
+func argFloat(args map[string]any, key string) float64 {
+	v, ok := args[key]
+	if !ok || v == nil {
+		return 0
+	}
+	switch t := v.(type) {
+	case float64:
+		return t
+	case string:
+		return parseNumber(t)
+	case json.Number:
+		f, _ := t.Float64()
+		return f
+	default:
+		return 0
+	}
 }
-
-func loadProfile(userID string) (*BodyProfile, error) {
-	b, err := os.ReadFile(profilePath(userID))
-	if err != nil {
-		return nil, err
-	}
-	p := &BodyProfile{}
-	if err := json.Unmarshal(b, p); err != nil {
-		return nil, err
-	}
-	return p, nil
-}
-
-func saveProfile(userID string, p *BodyProfile) error {
-	if err := os.MkdirAll(dataDir(), 0o700); err != nil {
-		return err
-	}
-	p.UserID = userID
-	b, err := json.MarshalIndent(p, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(profilePath(userID), b, 0o600)
-}
-
-// safeUserID 把档案名限制成文件名安全字符，避免拼进路径后跳出数据目录。
-func safeUserID(id string) (string, error) {
-	if id == "" {
-		return "default", nil
-	}
-	if len(id) > 64 {
-		return "", fmt.Errorf("user_id 最长 64 个字符")
-	}
-	for _, r := range id {
-		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_'
-		if !ok {
-			return "", fmt.Errorf("user_id 只能包含字母、数字、下划线和中划线")
-		}
-	}
-	return id, nil
-}
-
-// ---------- 杂项 ----------
 
 var numRe = regexp.MustCompile(`[-+]?\d+(\.\d+)?`)
 
@@ -282,10 +231,6 @@ func stringish(v any) string {
 	}
 }
 
-func nowStr() string {
-	return timeNow()
-}
-
 func validCategory(c string) bool {
 	switch c {
 	case "tshirt", "shirt", "hoodie", "sweater", "jacket", "coat", "pants", "shorts":
@@ -294,7 +239,6 @@ func validCategory(c string) bool {
 	return false
 }
 
-// parseChartJSON 解析 chart_json 参数：{"sizes":[{"size":"M","chest":104,...}]}
 func parseChartJSON(s string) ([]SizeRow, error) {
 	var wrapper struct {
 		Sizes []map[string]any `json:"sizes"`

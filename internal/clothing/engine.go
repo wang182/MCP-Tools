@@ -1,4 +1,4 @@
-package main
+package clothing
 
 import (
 	"fmt"
@@ -53,6 +53,7 @@ type Recommendation struct {
 	Rejected      []Rejected     `json:"rejected,omitempty"`
 	Message       string         `json:"message,omitempty"`
 	Warnings      []string       `json:"warnings,omitempty"`
+	Completeness  map[string]any `json:"completeness,omitempty"`
 	NarrationHint string         `json:"narration_hint"`
 }
 
@@ -112,16 +113,18 @@ func chestRange(cat, gender, fit string) (ideal, accept interval) {
 // ---------- 引擎入口 ----------
 
 func RunEngine(category string, p *BodyProfile, rows []SizeRow, fit, fabric string) *Recommendation {
+	notes := p.Estimate()
 	rec := &Recommendation{
-		Suitable:   false,
-		Category:   category,
-		Gender:     p.Gender,
-		Fit:        fit,
-		Fabric:     fabric,
-		BodyUsed:   p.BodyUsed(),
-		Candidates: []Candidate{},
+		Suitable:     false,
+		Category:     category,
+		Gender:       p.Gender,
+		Fit:          fit,
+		Fabric:       fabric,
+		BodyUsed:     p.BodyUsed(),
+		Completeness: p.Completeness(),
+		Candidates:   []Candidate{},
+		Warnings:     notes,
 	}
-	rec.Warnings = p.Estimate() // 兜底补估算（档案刚建且未过 Estimate 的场景）
 	isTop := category != "pants" && category != "shorts"
 	stretch := fabric == "stretch"
 

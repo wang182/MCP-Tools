@@ -1,4 +1,4 @@
-module github.com/wang182/MCP-Tools/clothing-size-mcp
+module github.com/wang182/MCP-Tools
 
 go 1.25.5
 
